@@ -44,10 +44,15 @@ import pandas as pd
 
 try:
     import ScraperFC as sfc
+    # ScraperFC's own browser-based JSON fetcher (reaches the Sofascore API the
+    # same polite way the library does) and its league -> tournament-id table.
+    from ScraperFC.utils import botasaurus_browser_get_json, get_module_comps
 except ImportError:
     sys.exit(
         "ScraperFC is not installed. Install it with:\n\n    pip install ScraperFC\n"
     )
+
+API_PREFIX = "https://api.sofascore.com/api/v1"
 
 
 # Show full DataFrames in the terminal instead of truncating them.
@@ -120,6 +125,77 @@ def player_details(sofa: sfc.Sofascore, year: str, league: str):
 
 
 # ----------------------------------------------------------------------------
+# Season-level player heatmap
+# ----------------------------------------------------------------------------
+# ScraperFC's built-in scrape_heatmaps() only covers a single match. The two
+# helpers below add a *season* heatmap: Sofascore aggregates every touch a
+# player made across a whole competition season at
+#   /player/{player_id}/unique-tournament/{tournament_id}/season/{season_id}/heatmap/overall
+# which returns a list of {x, y, count} cells on a 0-100 x 0-100 pitch grid.
+def find_player_id(sofa: sfc.Sofascore, player_name: str, year: str, league: str) -> int:
+    """Look up a Sofascore player ID by name within a league season.
+
+    Convenience wrapper so you can ask for a heatmap by name instead of ID.
+    Raises ValueError if the name isn't found (try the exact Sofascore spelling).
+    """
+    stats = sofa.scrape_player_league_stats(year, league)
+    if stats.empty or "player" not in stats.columns:
+        raise ValueError(f"No player stats available for {league} {year}.")
+    match = stats[stats["player"].str.lower() == player_name.lower()]
+    if match.empty:
+        # Fall back to a partial match to be forgiving about accents/initials.
+        match = stats[stats["player"].str.contains(player_name, case=False, na=False)]
+    if match.empty:
+        raise ValueError(f"Player '{player_name}' not found in {league} {year}.")
+    return int(match["player id"].iloc[0])
+
+
+def scrape_player_season_heatmap(
+    sofa: sfc.Sofascore, player: str | int, year: str, league: str
+) -> pd.DataFrame:
+    """Scrape a player's season-aggregated heatmap.
+
+    :param player: a numeric Sofascore player ID, or a player name (resolved
+        against the league season via find_player_id).
+    :returns: DataFrame with columns ['x', 'y', 'count']; one row per pitch
+        cell. Empty DataFrame if Sofascore has no heatmap for that season.
+    """
+    # Resolve a name to an ID if needed.
+    if isinstance(player, str) and not player.isdigit():
+        player_id = find_player_id(sofa, player, year, league)
+    else:
+        player_id = int(player)
+
+    # league -> tournament id, and year -> season id (same tables ScraperFC uses).
+    tournament_id = get_module_comps("SOFASCORE")[league]["SOFASCORE"]
+    season_id = sofa.get_valid_seasons(league)[year]
+
+    url = (
+        f"{API_PREFIX}/player/{player_id}/unique-tournament/{tournament_id}"
+        f"/season/{season_id}/heatmap/overall"
+    )
+    response = botasaurus_browser_get_json(url)
+
+    if "error" in response or "points" not in response:
+        return pd.DataFrame(columns=["x", "y", "count"])
+    return pd.DataFrame(response["points"])
+
+
+def player_season_heatmap(
+    sofa: sfc.Sofascore, player: str | int, year: str, league: str
+) -> pd.DataFrame:
+    """Scrape + print a short summary of a player's season heatmap."""
+    df = scrape_player_season_heatmap(sofa, player, year, league)
+    print(f"\nSeason heatmap for '{player}' ({league} {year}): {len(df)} pitch cells")
+    if not df.empty:
+        # The cell with the highest count is where the player spent most time.
+        hottest = df.loc[df["count"].idxmax()]
+        print(f"  Hottest cell: x={hottest['x']}, y={hottest['y']}, count={hottest['count']}")
+        print(df.head(10).to_string(index=False))
+    return df
+
+
+# ----------------------------------------------------------------------------
 # Single match level data
 # ----------------------------------------------------------------------------
 def match_summary(sofa: sfc.Sofascore, match: str | int) -> None:
@@ -170,6 +246,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="A Sofascore match id or URL for the single-match demos.",
     )
     parser.add_argument(
+        "--player",
+        default=None,
+        help="Player name or Sofascore player id for the season-heatmap demo.",
+    )
+    parser.add_argument(
         "--demo",
         choices=[
             "seasons",
@@ -177,6 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
             "player-stats",
             "team-stats",
             "player-details",
+            "player-heatmap",
             "match",
             "all",
         ],
@@ -211,6 +293,12 @@ def main() -> None:
 
     if args.demo in ("player-details", "all"):
         player_details(sofa, args.year, args.league)
+
+    if args.demo in ("player-heatmap", "all"):
+        if args.player is None:
+            print("\nSkipping heatmap demo: pass --player <name_or_id> to run it.")
+        else:
+            result = player_season_heatmap(sofa, args.player, args.year, args.league)
 
     if args.demo in ("match", "all"):
         if args.match is None:
