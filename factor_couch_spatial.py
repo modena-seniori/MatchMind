@@ -54,7 +54,8 @@ def build_team_spatial_dominance(df, x_bins=20, y_bins=10, pitch_length=100.0, p
     zone_counts = zone_counts[sorted(all_zones)]
     team_spatial_pct = zone_counts.div(zone_counts.sum(axis=1), axis=0)
     team_features = team_spatial_pct.unstack(level="phase")
-    team_features.columns = [f"{phase[:3]}_zone_{zone}" for phase, zone in team_features.columns]
+    # unstack yields (zone_id, phase) column tuples (names: ['zone_id', 'phase']).
+    team_features.columns = [f"{phase[:3]}_zone_{zone}" for zone, phase in team_features.columns]
     return team_features.fillna(0.0).reset_index()
 
 

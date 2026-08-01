@@ -1,4 +1,4 @@
-ScraperFC==4.5.0
+ScraperFC==4.5.0        # data download only (needs internet)
 pandas
 numpy
-scikit-learn
+scikit-learn            # optional: matchmind falls back to a numpy/scipy shim if absent

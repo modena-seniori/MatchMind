@@ -1,5 +1,107 @@
 # MatchMind
 
+Football match-outcome prediction that combines several independent **factors**
+into a single score/result model. Data comes from Sofascore (via
+[ScraperFC](https://github.com/oseymour/ScraperFC)); the model regresses
+home/away goals and turns them into **exact-score, H/D/A, and over/under**
+probabilities via an independent-Poisson goal model.
+
+## Architecture
+
+```
+Sofascore (ScraperFC)                 factors (unmodified algorithms)
+        |                                       |
+   download_data.py  ──►  data/*.csv  ──►  matchmind/loaders.py
+                                                |   (adapt to each factor's schema)
+                                                ▼
+                                        matchmind/pipeline.py
+                                       (run every factor, join on match_id)
+                                                ▼
+                                     one per-match feature table
+                                                ▼
+                                        matchmind/model.py
+                        Ridge goal regression ► Poisson scoreline grid
+                                                ▼
+                     P(home/draw/away), P(over/under), likely exact score
+```
+
+### The factors
+
+| File | Factor | Produces | Needs |
+|------|--------|----------|-------|
+| `factor_one.py` | Heatmap-overlap **matchup advantage** | `home_matchup_adv` | per-team `{player: heatmap}` + `{player: rating}` |
+| `factor_couch_coach.py` | **Coach alpha** (over/under-performance vs squad value) | `home/away_coach_alpha` | `manager_id, squad_value, points_earned` |
+| `factor_couch_spatial.py` | **Spatial dominance → xG** | `Proj_Home_xG`, `Proj_Away_xG` | event feed `match_id, team_id, action_type, x_coord, y_coord` |
+
+The factor algorithms are consumed **as-is**. Everything that reshapes Sofascore
+data into their expected inputs lives in `matchmind/loaders.py`.
+
+## Install
+
+```bash
+pip install -r requirements.txt
+```
+
+`scikit-learn` is **optional**: if it isn't importable, MatchMind transparently
+falls back to a numpy/scipy-backed `LinearRegression`/`Ridge`
+(`matchmind/_sklearn_fallback/`, activated only when the real package is
+missing) so the whole pipeline still runs. `ScraperFC` is only needed for the
+download step.
+
+## Usage
+
+### 1. Download data (needs internet)
+
+```bash
+python download_data.py --league "England Premier League" --year 23/24
+# optional: --max-matches 20  (quick, polite pull)
+```
+
+Caches `matches.csv`, `team_stats.csv`, `player_stats.csv`, `shots.csv`, and
+`heatmaps/<player>.csv` into `data/`.
+
+### 2. Run predictions
+
+```bash
+python run_pipeline.py                 # predictions.csv in data/
+python run_pipeline.py --backtest      # + time-split evaluation vs baseline
+```
+
+### 3. Offline demo (no internet, synthetic data)
+
+```bash
+python smoke_test.py
+```
+
+Proves the full chain — all three factors → feature assembly → score model →
+H/D/A + over/under + backtest — runs end to end. **All numbers are synthetic**
+and clearly labelled; use `run_pipeline.py` for real predictions.
+
+## Evaluation
+
+`matchmind/evaluate.py` provides a **time-ordered** train/test split (never
+shuffle matches — that leaks the future) and reports accuracy, log-loss, and
+Brier score for both H/D/A and over/under, against a naive base-rate baseline so
+model lift is visible.
+
+## Tests
+
+```bash
+python run_tests.py     # uses pytest if present, else a built-in runner
+```
+
+Covers the sklearn shim math, the loaders' schema adaptation, the model's
+Poisson math / directionality / probability normalisation, and the
+pipeline + evaluation harness.
+
+## Notes on data limitations
+
+Sofascore/ScraperFC exposes shot maps and heatmaps, **not** a full Opta-style
+event stream. The spatial factor is therefore fed a shots-based offensive proxy
+by default (`loaders.build_spatial_events`); pass a richer `events` DataFrame to
+`pipeline.assemble_features(..., events=...)` when a fuller feed is available and
+the factor's defensive-zone signal becomes meaningful with no code changes.
+
 ## Premier League 2025/26 Factor One backtest
 
 `premier_league_sofascore_scraper.py` caches the 380 finished Premier League
