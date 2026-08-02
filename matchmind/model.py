@@ -10,7 +10,8 @@ Pipeline:
   2. Build a Poisson-Poisson scoreline grid P(i home goals, j away goals).
   3. Collapse the grid into:
        - P(home win), P(draw), P(away win)
-       - P(over 2.5), P(under 2.5)  (line configurable)
+       - P(over), P(under)  (line configurable; under is the complement of over,
+         so a whole-number line's push mass folds into under and the two sum to 1)
        - most-likely exact scoreline and expected total goals.
 
 Uses the sklearn Ridge that ``matchmind.compat`` guarantees (real or fallback).
@@ -120,7 +121,12 @@ class MatchMindModel:
 
             totals = np.add.outer(np.arange(self.kmax + 1), np.arange(self.kmax + 1))
             p_over = float(grid[totals > self.ou_line].sum())
-            p_under = float(grid[totals < self.ou_line].sum())
+            # Under is the complement of over so the two always sum to 1. For a
+            # half-integer line (e.g. 2.5) no total can land exactly on the line,
+            # so this equals sum(totals < line). For a whole-number line (e.g.
+            # 3.0) any exactly-on-the-line ("push") mass is folded into under,
+            # keeping p_over + p_under == 1 rather than silently dropping it.
+            p_under = 1.0 - p_over
 
             hj, aj = np.unravel_index(np.argmax(grid), grid.shape)
             exp_total = float(lam_h[i] + lam_a[i])

@@ -38,6 +38,16 @@ def test_directionality():
     assert out.iloc[1]["p_away"] > out.iloc[1]["p_home"]
 
 
+def test_over_under_sums_to_one_on_integer_line():
+    # Whole-number lines (e.g. 3.0) let a total land exactly on the line; p_over
+    # and p_under must still sum to 1 (push mass folded into under), not drop it.
+    feat = _feat([1.5, 1.2], [1.2, 1.5], [2, 1], [1, 2])
+    for line in (2.0, 3.0, 4.0):
+        out = MatchMindModel(ou_line=line).fit(feat).predict_frame(feat)
+        ou = out["p_over"] + out["p_under"]
+        assert np.allclose(ou, 1.0, atol=1e-6), f"O/U must sum to 1 at line {line}"
+
+
 def test_over_under_line_effect():
     # High-scoring inputs should push p_over up as the line lowers.
     feat = _feat([2.0] * 4, [2.0] * 4, [2, 3, 2, 4], [2, 1, 3, 2])
