@@ -55,24 +55,44 @@ def load_cached(data_dir: str):
     if player_stats is not None and heatmaps_by_player:
         team_bundles = loaders.build_team_heatmaps_and_ratings(player_stats, heatmaps_by_player)
 
-    return matches, shots, team_bundles
+    return matches, shots, team_bundles, player_stats
+
+
+def load_touch_maps(sofascore_cache: str | None):
+    """Load touch maps and matches from a SofaScore JSON cache directory."""
+    if not sofascore_cache or not os.path.isdir(sofascore_cache):
+        return None, None, None
+    touch_maps, lineups = loaders.load_touch_maps_from_sofascore_cache(sofascore_cache)
+    if touch_maps.empty:
+        return None, None, None
+    cache_matches = loaders.load_matches_from_sofascore_cache(sofascore_cache)
+    return touch_maps, lineups, cache_matches if not cache_matches.empty else None
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="data")
+    ap.add_argument("--sofascore-cache", default=None,
+                    help="Path to SofaScore JSON cache (e.g. data_cache/sofascore_premier_league/25_26)")
     ap.add_argument("--ou-line", type=float, default=2.5)
     ap.add_argument("--backtest", action="store_true",
                     help="Time-split, evaluate model vs naive baseline on held-out matches.")
     ap.add_argument("--test-frac", type=float, default=0.3)
     args = ap.parse_args()
 
-    matches, shots, team_bundles = load_cached(args.data)
+    matches, shots, team_bundles, player_stats = load_cached(args.data)
+    touch_maps, lineups, cache_matches = load_touch_maps(args.sofascore_cache)
+    if cache_matches is not None:
+        matches = cache_matches
+    n_touch = 0 if touch_maps is None else len(touch_maps)
     print(f"Loaded {len(matches)} matches, "
           f"{0 if shots is None else len(shots)} shots, "
-          f"{0 if not team_bundles else len(team_bundles)} team heatmap bundles.")
+          f"{0 if not team_bundles else len(team_bundles)} team heatmap bundles, "
+          f"{n_touch} touch-map points.")
 
-    feat = pipeline.assemble_features(matches, shots=shots, team_bundles=team_bundles)
+    feat = pipeline.assemble_features(matches, shots=shots, team_bundles=team_bundles,
+                                      player_stats=player_stats,
+                                      touch_maps=touch_maps, lineups=lineups)
 
     if args.backtest:
         from matchmind.evaluate import backtest as run_backtest

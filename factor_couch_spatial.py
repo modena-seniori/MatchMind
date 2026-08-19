@@ -35,7 +35,7 @@ def build_player_spatial_features(
 def build_team_spatial_dominance(df, x_bins=20, y_bins=10, pitch_length=100.0, pitch_width=100.0):
     df_grid = df.copy()
     defensive_actions = ["Tackle", "Interception", "Clearance", "Block", "Foul"]
-    offensive_actions = ["Pass", "Dribble", "Shot", "Cross", "KeyPass"]
+    offensive_actions = ["Pass", "Dribble", "Shot", "Cross", "KeyPass", "Touch"]
     df_grid["phase"] = "Other"
     df_grid.loc[df_grid["action_type"].isin(defensive_actions), "phase"] = "Defense"
     df_grid.loc[df_grid["action_type"].isin(offensive_actions), "phase"] = "Offense"

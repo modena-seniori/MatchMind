@@ -36,6 +36,10 @@ FEATURE_COLS: List[str] = [
     "home_coach_alpha",
     "away_coach_alpha",
     "home_matchup_adv",
+    "home_squad_depth",
+    "away_squad_depth",
+    "home_team_home_ppg",
+    "away_team_away_ppg",
 ]
 
 

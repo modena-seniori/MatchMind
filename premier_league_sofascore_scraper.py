@@ -102,6 +102,13 @@ def fetch_json_cached(
             if not isinstance(response, dict):
                 raise TypeError(f"Expected JSON object from {url}")
             if "error" in response:
+                code = response["error"].get("code", 0)
+                reason = response["error"].get("reason", "")
+                if code == 403 and reason == "challenge":
+                    print(f"  [403 challenge] rate-limited at {url}, cooling down...")
+                    time.sleep(min(60.0, 10.0 * (2 ** attempt)))
+                    last_error = RuntimeError(f"SofaScore challenge for {url}")
+                    continue
                 raise RuntimeError(f"SofaScore error for {url}: {response['error']}")
             write_json_atomic(path, response)
             if request_delay:
@@ -110,8 +117,9 @@ def fetch_json_cached(
         except Exception as exc:  # ScraperFC can surface browser-specific errors.
             last_error = exc
             if attempt + 1 < retries:
-                time.sleep(min(12.0, 1.5 * (2**attempt)))
-    raise RuntimeError(f"Unable to fetch {url}: {last_error}") from last_error
+                time.sleep(min(30.0, 3.0 * (2**attempt)))
+    print(f"  [SKIP] {url}: {last_error}")
+    return None
 
 
 def finished_matches(matches: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -199,10 +207,11 @@ def cache_starter_heatmaps(
     force: bool,
     retries: int,
     request_delay: float,
-) -> tuple[int, int, int]:
+) -> tuple[int, int, int, int]:
     saved = 0
     reused = 0
     empty = 0
+    skipped = 0
     selected = [
         match
         for match in matches
@@ -229,6 +238,9 @@ def cache_starter_heatmaps(
                 retries=retries,
                 request_delay=request_delay,
             )
+            if response is None:
+                skipped += 1
+                continue
             points = response.get("heatmap", [])
             if not isinstance(points, list):
                 raise TypeError(f"Invalid heatmap for match={match_id}, player={player_id}")
@@ -239,7 +251,7 @@ def cache_starter_heatmaps(
                 saved += 1
         if match_index == 1 or match_index == len(selected) or match_index % 10 == 0:
             print(f"  heatmaps {match_index}/{len(selected)} matches")
-    return saved, reused, empty
+    return saved, reused, empty, skipped
 
 
 def write_manifest(
@@ -299,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--from-round", type=int, default=1)
     parser.add_argument("--through-round", type=int, default=38)
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--request-delay", type=float, default=0.15)
+    parser.add_argument("--request-delay", type=float, default=1.0)
     parser.add_argument("--retries", type=int, default=4)
     parser.add_argument("--force", action="store_true")
     return parser
@@ -347,7 +359,7 @@ def main() -> None:
         print(f"Lineups: {saved} fetched, {reused} reused.")
 
     if args.mode in ("heatmaps", "all"):
-        saved, reused, empty = cache_starter_heatmaps(
+        saved, reused, empty, skipped = cache_starter_heatmaps(
             matches,
             season_dir,
             history_through_round=args.history_through_round,
@@ -355,7 +367,7 @@ def main() -> None:
             retries=args.retries,
             request_delay=args.request_delay,
         )
-        print(f"Heatmaps: {saved} fetched, {reused} reused, {empty} empty.")
+        print(f"Heatmaps: {saved} fetched, {reused} reused, {empty} empty, {skipped} skipped.")
 
     write_manifest(
         season_dir / "manifest.json",

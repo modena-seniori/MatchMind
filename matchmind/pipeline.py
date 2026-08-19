@@ -9,6 +9,8 @@ Columns produced (all keyed by ``match_id``):
   Proj_Home_xG, Proj_Away_xG          -- from factor_couch_spatial (xG model)
   home_coach_alpha, away_coach_alpha  -- from factor_couch_coach
   home_matchup_adv                    -- from factor_one (A = home perspective)
+  home_squad_depth, away_squad_depth  -- from squad_depth (rating gap top-11 vs bench)
+  home_team_home_ppg, away_team_away_ppg -- rolling 10-match home/away PPG from results
   home_score, away_score              -- carried through as regression targets
 
 Factors that lack data for a given match contribute a neutral 0.0, never a
@@ -43,16 +45,20 @@ def run_coach(matches: pd.DataFrame,
 
 def run_spatial(matches: pd.DataFrame,
                 shots: Optional[pd.DataFrame] = None,
-                events: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+                events: Optional[pd.DataFrame] = None,
+                touch_maps: Optional[pd.DataFrame] = None,
+                lineups: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """Return ``[match_id, Proj_Home_xG, Proj_Away_xG]`` from the spatial factor.
 
-    Pass ``events`` (a full feed with ``[match_id, team_id, action_type,
-    x_coord, y_coord]``) when available; otherwise ``shots`` is adapted into a
-    shots-only offensive feed via ``loaders.build_spatial_events``.
+    Priority: ``touch_maps`` > ``events`` > ``shots``.  Touch maps (per-player
+    heatmaps from SofaScore) give the richest spatial signal; ``events`` is a
+    full action feed; ``shots`` is a shots-only offensive proxy.
     """
-    if events is None:
+    if touch_maps is not None and not touch_maps.empty:
+        events = loaders.build_touch_map_events(touch_maps, lineups)
+    elif events is None:
         if shots is None:
-            raise ValueError("run_spatial needs either events or shots.")
+            raise ValueError("run_spatial needs touch_maps, events, or shots.")
         events = loaders.build_spatial_events(shots)
     team_spatial = spatial_factor.build_team_spatial_dominance(events)
     # The factor keys team features by (match_id, team_id); collapse to a
@@ -99,6 +105,27 @@ def run_matchup(matches: pd.DataFrame, team_bundles: Dict[str, Dict]) -> pd.Data
     return pd.DataFrame(rows)
 
 
+def run_squad_depth(matches: pd.DataFrame,
+                    player_stats: Optional[pd.DataFrame] = None) -> pd.DataFrame:
+    """Return ``[team, depth_gap]`` from the squad depth factor.
+
+    Uses season-level player ratings to proxy squad depth as the rating gap
+    between a team's top-11 and the rest.
+    """
+    if player_stats is None or player_stats.empty:
+        return pd.DataFrame(columns=["team", "depth_gap"])
+    return loaders.build_squad_depth(player_stats)
+
+
+def run_home_away_form(matches: pd.DataFrame, window: int = 10) -> pd.DataFrame:
+    """Return ``[match_id, home_team_home_ppg, away_team_away_ppg]``.
+
+    Computes rolling points-per-game from the last ``window`` matches at each
+    venue, strictly before the current match (leakage-free).
+    """
+    return loaders.build_home_away_form(matches, window=window)
+
+
 def assemble_features(
     matches: pd.DataFrame,
     shots: Optional[pd.DataFrame] = None,
@@ -106,11 +133,14 @@ def assemble_features(
     team_bundles: Optional[Dict[str, Dict]] = None,
     manager_map: Optional[pd.DataFrame] = None,
     squad_value_map: Optional[pd.DataFrame] = None,
+    player_stats: Optional[pd.DataFrame] = None,
+    touch_maps: Optional[pd.DataFrame] = None,
+    lineups: Optional[pd.DataFrame] = None,
 ) -> pd.DataFrame:
     """Join all factor outputs into one per-match feature table.
 
-    Provide ``events`` (full action feed) when available; else ``shots`` is used
-    as a shots-only offensive proxy for the spatial factor.
+    Provide ``touch_maps`` (per-player SofaScore heatmaps) for the richest
+    spatial signal; else ``events`` or ``shots`` as fallbacks.
     """
     feat = matches[["match_id", "home_team", "away_team"]].copy()
     if "home_score" in matches:
@@ -118,10 +148,15 @@ def assemble_features(
         feat["away_score"] = matches["away_score"].astype(float)
 
     # --- spatial xG ---
-    has_spatial = (events is not None and not events.empty) or (shots is not None and not shots.empty)
+    has_spatial = (
+        (touch_maps is not None and not touch_maps.empty)
+        or (events is not None and not events.empty)
+        or (shots is not None and not shots.empty)
+    )
     if has_spatial:
         try:
-            xg = run_spatial(matches, shots=shots, events=events)
+            xg = run_spatial(matches, shots=shots, events=events,
+                             touch_maps=touch_maps, lineups=lineups)
             feat = feat.merge(xg, on="match_id", how="left")
         except Exception as e:
             print(f"[pipeline] spatial factor skipped: {type(e).__name__}: {e}")
@@ -152,5 +187,31 @@ def assemble_features(
     if "home_matchup_adv" not in feat:
         feat["home_matchup_adv"] = 0.0
     feat["home_matchup_adv"] = feat["home_matchup_adv"].fillna(0.0)
+
+    # --- squad depth ---
+    try:
+        depth = run_squad_depth(matches, player_stats)
+        if not depth.empty:
+            depth_map = dict(zip(depth["team"].astype(str), depth["depth_gap"]))
+            feat["home_squad_depth"] = feat["home_team"].astype(str).map(depth_map).fillna(0.0)
+            feat["away_squad_depth"] = feat["away_team"].astype(str).map(depth_map).fillna(0.0)
+        else:
+            feat["home_squad_depth"] = 0.0
+            feat["away_squad_depth"] = 0.0
+    except Exception as e:
+        print(f"[pipeline] squad depth factor skipped: {type(e).__name__}: {e}")
+        feat["home_squad_depth"] = 0.0
+        feat["away_squad_depth"] = 0.0
+
+    # --- home / away form (rolling PPG) ---
+    try:
+        form = run_home_away_form(matches)
+        feat = feat.merge(form, on="match_id", how="left")
+    except Exception as e:
+        print(f"[pipeline] home/away form factor skipped: {type(e).__name__}: {e}")
+    for c in ("home_team_home_ppg", "away_team_away_ppg"):
+        if c not in feat:
+            feat[c] = 1.0
+        feat[c] = feat[c].fillna(1.0)
 
     return feat

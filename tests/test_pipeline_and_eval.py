@@ -41,7 +41,9 @@ def test_assemble_features_has_all_factor_columns():
     matches = _matches()
     feat = pipeline.assemble_features(matches, events=_events(matches))
     for c in ["Proj_Home_xG", "Proj_Away_xG", "home_coach_alpha",
-              "away_coach_alpha", "home_matchup_adv"]:
+              "away_coach_alpha", "home_matchup_adv",
+              "home_squad_depth", "away_squad_depth",
+              "home_team_home_ppg", "away_team_away_ppg"]:
         assert c in feat.columns
     assert len(feat) == len(matches)
 
@@ -51,6 +53,20 @@ def test_assemble_features_neutral_when_no_data():
     feat = pipeline.assemble_features(matches)  # no events/shots/bundles
     assert (feat["Proj_Home_xG"] == 0.0).all()
     assert (feat["home_matchup_adv"] == 0.0).all()
+    assert (feat["home_squad_depth"] == 0.0).all()
+    assert (feat["away_squad_depth"] == 0.0).all()
+
+
+def test_assemble_features_squad_depth_populated():
+    matches = _matches()
+    player_stats = pd.DataFrame({
+        "player": [f"P{i}" for i in range(15)] + [f"Q{i}" for i in range(13)],
+        "team": ["A"] * 15 + ["B"] * 13,
+        "rating": list(range(15, 0, -1)) + list(range(13, 0, -1)),
+    })
+    feat = pipeline.assemble_features(matches, player_stats=player_stats)
+    assert not (feat["home_squad_depth"] == 0.0).all()
+    assert not (feat["away_squad_depth"] == 0.0).all()
 
 
 def test_actual_result():
